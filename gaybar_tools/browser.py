@@ -40,6 +40,10 @@ class StopRequested(BrowserError):
     """The user requested cancellation."""
 
 
+class QuizNotPassed(BrowserError):
+    """The site rejected the submitted assessment for missing its pass line."""
+
+
 @dataclass(frozen=True)
 class ContentTask:
     """One mounted reading region or player on the current learning page."""
@@ -67,6 +71,19 @@ _NEXT_WARNING_ROOTS = ("dialog, [role=dialog], .popDiv, .AlertCon02, .layui-laye
 _SUBMIT = re.compile(r"^(?:提交|提交答案|提交作业|交卷)$")
 _RESULT = re.compile(r"(?:提交成功|已提交|作业已完成|测验已完成|我的答案\s*[:：]|本次得分|本次成绩|最终成绩)")
 _SUBMITTED_RESULT = re.compile(r"提交成功|已提交|作业已完成|测验已完成")
+# Chaoxing returns this status when a submission is below the teacher's pass
+# line. The editable form (with the previous answers and per-question marks)
+# comes back after the prompt's 确定 action.
+_QUIZ_FAILED = re.compile(r"未达到(?:及格线|通过标准)|不及格|请重做|重新作答")
+_QUIZ_RETRY_ROOTS = ("#workpop, .popDiv, [role=dialog], .layui-layer, .ant-modal, "
+                     ".el-message-box, .confirm-dialog, .AlertCon02")
+_QUIZ_RETRY_CONFIRM = re.compile(r"^(?:确定|确认|重做|重新作答)$")
+_QUIZ_RESULT_CONTAINERS = (".CorrectOrNot, .answerScore, .newAnswerBx, .Py_answer, "
+                           ".mark_answer, .mark_answerBx, .workResult")
+_QUIZ_WRONG_MARKERS = (".marking_cuo, .marking_wrong, .answerWrong, .icon-cuo, "
+                       ".icon-wrong, img[src*='cuo'], img[src*='wrong']")
+_QUIZ_RIGHT_MARKERS = (".marking_dui, .marking_right, .answerRight, .icon-dui, "
+                       ".icon-right, img[src*='dui']")
 # Compatibility candidates, not selectors confirmed from the reference video.
 # Geometry and the owning player frame are checked before these are accepted.
 _VIDEO_QUIZ_ROOTS = ("[data-video-quiz], .ans-videoquiz, .ans-videoquiz-container, #videoquiz, "
@@ -384,6 +401,7 @@ class BrowserSession:
         self._page: Any = None
         self._question_controls: dict[str, dict[str, Any]] = {}
         self._questions: dict[str, Question] = {}
+        self._question_blocks_by_id: dict[str, Any] = {}
         self._quiz_view_rows: dict[Any, tuple[float, list[Any]]] = {}
         self._quiz_target: Any = None
         self._content_nodes: list[tuple[Any, float, Any, str]] = []
@@ -3399,6 +3417,7 @@ class BrowserSession:
         self._guard()
         self._question_controls = {}
         self._questions = {}
+        self._question_blocks_by_id = {}
         questions: list[Question] = []
         for frame_number, frame in enumerate(roots):
             if video is None and not self._quiz_root_visible(frame):
@@ -3434,6 +3453,7 @@ class BrowserSession:
                                         blank_count=len(fields) if kind == "fill" else 0)
                     questions.append(question)
                     self._questions[question_id] = question
+                    self._question_blocks_by_id[question_id] = block
                     self._question_controls[question_id] = {
                         str(field_index + 1): field for field_index, field in enumerate(fields)
                     }
@@ -3447,8 +3467,17 @@ class BrowserSession:
                     if _RESULT.search(text):
                         continue
                     raise BrowserError("题目没有可可靠识别的选项控件，请人工查看诊断截图。")
-                kind = "multiple" if "多选" in stem else "boolean" if "判断" in stem else "single"
-                if block.locator("input[type=checkbox], [role=checkbox]").count():
+                # Only an explicit type tag decides single/multiple/judgement.
+                # A stem that merely mentions "判断" (for example the name of
+                # a judgement experiment) must not turn a choice question into
+                # a boolean question with four options.
+                tag = (re.search(r"[\[【]\s*(单选|多选|判断)题\s*[\]】]", stem)
+                       or re.search(r"^(?:\d+[.、．:：)）]?\s*)?(单选|多选|判断)题(?:\s|[:：])", stem))
+                kind = {"单选": "single", "多选": "multiple", "判断": "boolean"}[
+                    tag.group(1)] if tag else "single"
+                has_checkbox = bool(
+                    block.locator("input[type=checkbox], [role=checkbox]").count())
+                if has_checkbox:
                     kind = "multiple"
                 options: list[Option] = []
                 controls: dict[str, Any] = {}
@@ -3467,8 +3496,15 @@ class BrowserSession:
                         raise BrowserError("题目中出现重复的选项标识，无法安全作答。")
                     options.append(Option(label=label, text=option_text))
                     controls[label] = control
-                if len(options) == 2 and {option.text for option in options} <= {"对", "错", "正确", "错误", "是", "否", "√", "×"}:
+                if (tag is None and kind != "multiple" and len(options) == 2
+                        and {option.text for option in options} <= {
+                            "对", "错", "正确", "错误", "是", "否", "√", "×"}):
                     kind = "boolean"
+                elif kind == "boolean" and len(options) != 2:
+                    # An untagged stem can still mention 判断 without this
+                    # being a two-option question. Never hand the model an
+                    # impossible boolean shape.
+                    kind = "multiple" if has_checkbox else "single"
                 question_id = (block.get_attribute("data-question-id") or block.get_attribute("data-id")
                                or block.get_attribute("id") or f"f{frame_number}-q{index + 1}")
                 if question_id in self._questions:
@@ -3477,6 +3513,7 @@ class BrowserSession:
                                     options=tuple(options))
                 questions.append(question)
                 self._questions[question_id] = question
+                self._question_blocks_by_id[question_id] = block
                 self._question_controls[question_id] = controls
         if not questions and video is None and not self._result_visible():
             raise BrowserError("未找到受支持的测验题目。")
@@ -3500,15 +3537,20 @@ class BrowserSession:
             return null;
         }""")
 
-    def _validate_answers(self, answers: list[Answer]) -> None:
+    def _validate_answers(self, answers: list[Answer], *, subset: bool = False) -> None:
         self._guard()
         if not self._questions:
             raise BrowserError("请先读取题目，再填写答案。")
         mapped = {answer.question_id: answer for answer in answers}
-        if len(mapped) != len(answers) or set(mapped) != set(self._questions):
+        if len(mapped) != len(answers):
+            raise BrowserError("答案中存在重复题目，已停止填写。")
+        if subset:
+            if not mapped or not set(mapped) <= set(self._questions):
+                raise BrowserError("重做答案与当前错题不完整对应，已停止填写。")
+        elif set(mapped) != set(self._questions):
             raise BrowserError("答案与当前题目不完整对应，已停止填写。")
-        for question_id, question in self._questions.items():
-            answer = mapped[question_id]
+        for question_id, answer in mapped.items():
+            question = self._questions[question_id]
             if question.kind in {"fill", "short"}:
                 expected = question.blank_count if question.kind == "fill" else 1
                 if (answer.choices or expected < 1 or len(answer.texts) != expected
@@ -3526,10 +3568,14 @@ class BrowserSession:
             if not set(choices) <= set(self._question_controls[question_id]):
                 raise BrowserError(f"题目 {question_id} 包含无效选项。")
 
-    def apply_answers(self, answers: list[Answer]) -> None:
-        self._validate_answers(answers)
+    def apply_answers(self, answers: list[Answer], *, subset: bool = False) -> None:
+        """Fill every extracted answer, or only the supplied redo answers."""
+        self._validate_answers(answers, subset=subset)
         mapped = {answer.question_id: answer for answer in answers}
-        for question_id, question in self._questions.items():
+        questions = ([self._questions[question_id] for question_id in mapped]
+                     if subset else list(self._questions.values()))
+        for question in questions:
+            question_id = question.id
             if question.kind in {"fill", "short"}:
                 for control, text in zip(self._question_controls[question_id].values(), mapped[question_id].texts):
                     self._guard()
@@ -3652,7 +3698,194 @@ class BrowserSession:
     def quiz_completed(self) -> bool:
         """Read a visible submitted/graded result in the current assessment."""
         self._guard()
+        if self.quiz_retry_required():
+            return False
         return self._result_visible()
+
+    def _quiz_failed_status(self) -> bool:
+        """Read the assessment's visible below-pass-line status.
+
+        Restrict this to the assessment header/status nodes so wording quoted
+        inside a question stem cannot make a normal quiz look failed.
+        """
+        try:
+            roots = self._quiz_roots()
+        except BrowserError:
+            raise
+        except Exception:
+            # The assessment locator can be transitioning between polls.
+            return False
+        for root in roots:
+            if not self._quiz_root_visible(root):
+                continue
+            try:
+                nodes = root.locator(".testTit_status, .workStatus, .result-message")
+                for index in range(min(nodes.count(), 12)):
+                    node = nodes.nth(index)
+                    if self._visible(node) and _QUIZ_FAILED.search(
+                            _clean(node.inner_text(timeout=800))):
+                        return True
+            except StopRequested:
+                raise
+            except Exception:
+                continue
+        return False
+
+    def quiz_retry_required(self) -> bool:
+        """Whether this assessment is showing a failed/redo state."""
+        self._guard()
+        return self._quiz_failed_status() or self._quiz_retry_prompt_control() is not None
+
+    def _quiz_retry_prompt_control(self) -> Any | None:
+        """Find the visible confirm action in Chaoxing's below-pass prompt."""
+        try:
+            roots = self._quiz_dialog_roots()
+        except BrowserError:
+            raise
+        except Exception:
+            return None
+        for frame in roots:
+            try:
+                dialogs = frame.locator(_QUIZ_RETRY_ROOTS)
+                for index in range(min(dialogs.count(), 20)):
+                    dialog = dialogs.nth(index)
+                    if not self._visible(dialog):
+                        continue
+                    text = _clean(dialog.inner_text(timeout=1000))
+                    if not _QUIZ_FAILED.search(text):
+                        continue
+                    confirm = self._text_control(_QUIZ_RETRY_CONFIRM, root=dialog)
+                    if confirm is not None:
+                        return confirm
+            except StopRequested:
+                raise
+            except Exception:
+                # Navigation can replace the layer while it is being read.
+                continue
+        return None
+
+    def _quiz_origin(self) -> float | None:
+        """Identify the current assessment document across a reload."""
+        try:
+            roots = self._quiz_roots()
+        except BrowserError:
+            raise
+        except Exception:
+            return None
+        for root in reversed(roots):
+            try:
+                if getattr(root, "element_handle", None) is not None:
+                    value = root.evaluate("e => performance.timeOrigin")
+                else:
+                    value = root.evaluate("() => performance.timeOrigin")
+                if isinstance(value, (int, float)) and math.isfinite(value):
+                    return float(value)
+            except StopRequested:
+                raise
+            except Exception:
+                continue
+        return None
+
+    def _wait_quiz_redo_ready(self) -> None:
+        """Wait for the editable redo form after confirming the fail prompt."""
+        deadline = time.monotonic() + self.NEXT_PAGE_TIMEOUT
+        last_error: Exception | None = None
+        while time.monotonic() < deadline:
+            self._check_stop()
+            if self._quiz_retry_prompt_control() is None and self._quiz_failed_status():
+                try:
+                    if self.get_questions():
+                        # Markers are rendered after the form; give them a
+                        # short settle window instead of reading a half-built
+                        # answer view.
+                        self._wait(0.6)
+                        return
+                except StopRequested:
+                    raise
+                except BrowserError as exc:
+                    last_error = exc
+                except Exception as exc:
+                    last_error = exc
+            self._wait(0.4)
+        detail = f"：{last_error}" if last_error else ""
+        raise BrowserError(f"点击重做后未等到可编辑的测验页面{detail}")
+
+    def dismiss_quiz_retry_prompt(self) -> bool:
+        """Click the below-pass prompt's 确定 and wait for the redo form."""
+        control = self._quiz_retry_prompt_control()
+        if control is None:
+            return False
+        self.log("测验未达到及格线，点击提示框中的确定进入重做。")
+        self._click(control)
+        self._wait_quiz_redo_ready()
+        return True
+
+    def _block_correctness(self, block: Any) -> bool | None:
+        """Return True/False when a question result mark is readable."""
+        for selector, correct in ((_QUIZ_WRONG_MARKERS, False), (_QUIZ_RIGHT_MARKERS, True)):
+            try:
+                markers = block.locator(selector)
+                for index in range(min(markers.count(), 12)):
+                    if self._visible(markers.nth(index)):
+                        return correct
+            except StopRequested:
+                raise
+            except Exception:
+                continue
+        # Some skins only render a textual result or a per-question score.
+        try:
+            containers = block.locator(_QUIZ_RESULT_CONTAINERS)
+            for index in range(min(containers.count(), 8)):
+                container = containers.nth(index)
+                if not self._visible(container):
+                    continue
+                scores = container.locator(".scoreNum")
+                for score_index in range(min(scores.count(), 8)):
+                    score = scores.nth(score_index)
+                    if not self._visible(score):
+                        continue
+                    raw = _clean(score.inner_text(timeout=600))
+                    if re.fullmatch(r"\d+(?:\.\d+)?", raw):
+                        return float(raw) > 0
+                text = _clean(container.inner_text(timeout=800))
+                if re.search(r"回答错误|答错|作答错误|不正确|(?:^|\s)错误(?:$|\s)|[×✗]", text):
+                    return False
+                if re.search(r"回答正确|答对|作答正确|(?:^|\s)正确(?:$|\s)|[✓√]", text):
+                    return True
+        except StopRequested:
+            raise
+        except Exception:
+            pass
+        return None
+
+    def _wrong_question_ids(self) -> tuple[set[str], bool]:
+        wrong: set[str] = set()
+        marked = False
+        for question_id, block in self._question_blocks_by_id.items():
+            state = self._block_correctness(block)
+            if state is None:
+                continue
+            marked = True
+            if state is False:
+                wrong.add(question_id)
+        return wrong, marked
+
+    def quiz_retry_questions(self) -> list[Question]:
+        """Extract the questions marked wrong on the editable redo form."""
+        questions = self.get_questions()
+        if not questions:
+            raise BrowserError("重做页面未读取到可作答题目，请检查页面是否加载完成。")
+        wrong, marked = self._wrong_question_ids()
+        if wrong:
+            retry = [question for question in questions if question.id in wrong]
+            if retry:
+                self.log(f"上次测验有 {len(retry)} 道题答错，本次只重做这些题目。")
+                return retry
+        if marked:
+            self.log("未读取到明确的错题标记，将重做全部题目。")
+        else:
+            self.log("页面没有错题标记，将重做全部题目。")
+        return questions
 
     def _quiz_dialog_roots(self) -> list[Any]:
         if self._quiz_target is None:
@@ -3672,6 +3905,10 @@ class BrowserSession:
 
     def submit_quiz(self) -> bool:
         self._guard()
+        # A prompt from an earlier failed submission must be confirmed before
+        # the editable form can be submitted again.
+        if self.dismiss_quiz_retry_prompt():
+            self._guard()
         if self._result_visible():
             return True
         deadline = time.monotonic() + 20
@@ -3697,6 +3934,7 @@ class BrowserSession:
             self._guard()
         if submit is None:
             raise BrowserError("未找到可识别的提交按钮。")
+        previous_origin = self._quiz_origin()
         self._submitting = True
         try:
             self._click(submit)
@@ -3704,9 +3942,24 @@ class BrowserSession:
             confirmation_clicked = False
             while time.monotonic() < deadline:
                 self._guard()
+                retry = self._quiz_retry_prompt_control()
+                if retry is not None:
+                    self.log("测验未达到及格线，点击提示框中的确定进入重做。")
+                    self._click(retry)
+                    self._wait_quiz_redo_ready()
+                    raise QuizNotPassed("测验未达到及格线，需要重做。")
                 if self._result_visible():
                     self.log("已确认测验提交结果。")
                     return True
+                # Some skins reload straight into the redo form without a
+                # prompt. Only treat the persisted status as a new failure
+                # after the assessment document actually reloaded, otherwise
+                # the pre-submit status would abort every redo attempt.
+                if (confirmation_clicked and previous_origin is not None
+                        and self._quiz_origin() not in (None, previous_origin)
+                        and self._quiz_failed_status()):
+                    self._wait_quiz_redo_ready()
+                    raise QuizNotPassed("测验未达到及格线，需要重做。")
                 try:
                     dialog_roots = self._quiz_dialog_roots()
                 except BrowserError:
@@ -3716,7 +3969,9 @@ class BrowserSession:
                     continue
                 for frame in dialog_roots:
                     try:
-                        dialogs = frame.locator("[role=dialog], .layui-layer, .layui-layer-dialog, .ant-modal, .el-message-box, .confirm-dialog, .popDiv")
+                        dialogs = frame.locator(
+                            "[role=dialog], .layui-layer, .layui-layer-dialog, .ant-modal, "
+                            ".el-message-box, .confirm-dialog, .popDiv, #confirmSubWin, #workpop")
                         for index in range(min(dialogs.count(), 15)):
                             dialog = dialogs.nth(index)
                             if not self._visible(dialog):

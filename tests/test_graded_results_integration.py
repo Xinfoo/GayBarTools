@@ -111,6 +111,91 @@ persist();
 </script></body></html>"""
 
 
+REDO = f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">{STYLE}
+<style>
+.marking_dui,.marking_cuo{{display:inline-block;width:12px;height:12px}}
+.marking_dui{{background:#0a0}}.marking_cuo{{background:#d00}}
+#confirmSubWin,#workpop,#result{{margin:20px;padding:20px;border:1px solid #888}}
+[hidden]{{display:none!important}}
+</style></head><body><main>
+<div class="newTestTitle"><div class="fl">章节测验</div>
+<div class="fr testTit_status"><i></i>未达到及格线，请重做</div></div>
+<form id="form1">
+<section class="TiMu newTiMu" data-question-id="redo-right">
+<h3 class="Zy_TItle">1 [单选题] 上次答对的题目</h3>
+<ul class="Zy_ulTop"><li><label><input type="radio" name="q1" value="A" checked>A 甲</label></li>
+<li><label><input type="radio" name="q1" value="B">B 乙</label></li></ul>
+<div class="newAnswerBx"><div class="myAnswerBx"><div class="myAnswer">
+<span class="answerFont fl">我的答案：</span><div class="answerCon">A</div></div>
+<div class="answerScore"><div class="CorrectOrNot fl"><span class="marking_dui"></span></div>
+</div></div></div></section>
+<section class="TiMu newTiMu" data-question-id="redo-wrong">
+<h3 class="Zy_TItle">2 [单选题] 上次答错的题目</h3>
+<ul class="Zy_ulTop"><li><label><input type="radio" name="q2" value="A">A 甲</label></li>
+<li><label><input type="radio" name="q2" value="B" checked>B 乙</label></li></ul>
+<div class="newAnswerBx"><div class="myAnswerBx"><div class="myAnswer">
+<span class="answerFont fl">我的答案：</span><div class="answerCon">B</div></div>
+<div class="answerScore"><div class="CorrectOrNot fl"><span class="marking_cuo"></span></div>
+</div></div></div></section>
+<button type="button" id="submit-quiz">提交</button></form>
+<div id="confirmSubWin" class="AlertCon02" hidden>确认提交？
+<button type="button" id="confirm-ok">确定</button><button type="button">取消</button></div>
+<div id="workpop" hidden><div class="popDiv">提示：未达到及格线，请重做
+<a href="javascript:void(0)" id="retry-ok">确定</a>
+<a href="javascript:void(0)">取消</a></div></div>
+<div id="result" role="status" hidden>提交成功，本次成绩 60 分</div>
+</main><script>
+const confirm=document.getElementById('confirmSubWin'), pop=document.getElementById('workpop');
+const result=document.getElementById('result'), form=document.getElementById('form1');
+const status=document.querySelector('.testTit_status');
+window.redoMetrics={{submitClicks:0,confirmClicks:0,failPromptShows:0,retryClicks:0}};
+function save(){{localStorage.setItem('redo-metrics',JSON.stringify(window.redoMetrics));}}
+document.getElementById('submit-quiz').addEventListener('click',()=>{{
+  window.redoMetrics.submitClicks++;confirm.hidden=false;save();
+}});
+document.getElementById('confirm-ok').addEventListener('click',()=>{{
+  window.redoMetrics.confirmClicks++;confirm.hidden=true;
+  if(document.querySelector('input[name=q2][value=B]').checked){{
+    window.redoMetrics.failPromptShows++;pop.hidden=false;
+  }}else{{
+    form.hidden=true;status.textContent='已提交';result.hidden=false;
+  }}
+  save();
+}});
+document.getElementById('retry-ok').addEventListener('click',()=>{{
+  window.redoMetrics.retryClicks++;pop.hidden=true;save();
+}});
+save();
+</script></body></html>"""
+
+
+TYPE_LABELS = f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">{STYLE}</head>
+<body><main>
+<section class="TiMu" data-question-id="choice-mentioning-judge">
+<h3 class="Zy_TItle">1【单选题】阿希线段判断实验中，每组真正知情的人数是多少？</h3>
+<ul class="Zy_ulTop"><li><label><input type="radio" name="q1" value="A">A 1人</label></li>
+<li><label><input type="radio" name="q1" value="B">B 2人</label></li>
+<li><label><input type="radio" name="q1" value="C">C 6人</label></li>
+<li><label><input type="radio" name="q1" value="D">D 7人</label></li></ul></section>
+<section class="TiMu" data-question-id="multiple-mentioning-judge">
+<h3 class="Zy_TItle">2【多选题】关于阿希线段判断实验，正确的有？</h3>
+<ul class="Zy_ulTop"><li><label><input type="checkbox" name="q2" value="A">A 甲</label></li>
+<li><label><input type="checkbox" name="q2" value="B">B 乙</label></li>
+<li><label><input type="checkbox" name="q2" value="C">C 丙</label></li>
+<li><label><input type="checkbox" name="q2" value="D">D 丁</label></li></ul></section>
+<section class="TiMu" data-question-id="explicit-boolean">
+<h3 class="Zy_TItle">3【判断题】从众只会在真实群体压力下发生。</h3>
+<ul class="Zy_ulTop"><li><label><input type="radio" name="q3" value="A">A 对</label></li>
+<li><label><input type="radio" name="q3" value="B">B 错</label></li></ul></section>
+<section class="TiMu" data-question-id="untagged-judge-mention">
+<h3 class="Zy_TItle">4 关于线段判断实验，下列说法正确的是？</h3>
+<ul class="Zy_ulTop"><li><label><input type="radio" name="q4" value="A">A 甲</label></li>
+<li><label><input type="radio" name="q4" value="B">B 乙</label></li>
+<li><label><input type="radio" name="q4" value="C">C 丙</label></li>
+<li><label><input type="radio" name="q4" value="D">D 丁</label></li></ul></section>
+</main></body></html>"""
+
+
 class GradedFixtureHandler(integration.QuietHandler):
     def do_GET(self):
         parsed = urlsplit(self.path)
@@ -118,7 +203,8 @@ class GradedFixtureHandler(integration.QuietHandler):
             page = quiz_page(parse_qs(parsed.query).get("mode", ["score"])[0])
         else:
             page = {"/scoped.html": SCOPED, "/scoped-review.html": SCOPED_REVIEW,
-                    "/mixed.html": MIXED}.get(parsed.path)
+                    "/mixed.html": MIXED, "/redo.html": REDO,
+                    "/type-labels.html": TYPE_LABELS}.get(parsed.path)
         if page is None:
             return super().do_GET()
         data = page.encode()
@@ -221,6 +307,44 @@ class GradedResultsIntegrationTests(unittest.TestCase):
         self.assertTrue(metrics["bottom"])
         self.assertEqual(metrics["nextClicks"], 1)
         self.assertEqual(metrics["nextTrusted"], [True])
+
+    def test_failed_quiz_redoes_only_marked_wrong_until_passed(self):
+        from gaybar_tools.workflow import Workflow
+
+        self.launch("redo.html")
+        self.assertTrue(self.browser.quiz_retry_required())
+        self.assertFalse(self.browser.quiz_completed())
+        self.assertEqual([question.id for question in self.browser.get_questions()],
+                         ["redo-right", "redo-wrong"])
+        retry = self.browser.quiz_retry_questions()
+        self.assertEqual([question.id for question in retry], ["redo-wrong"])
+        solver = Mock()
+        solver.solve.side_effect = [
+            [Answer("redo-wrong", ("B",))],
+            [Answer("redo-wrong", ("A",))],
+        ]
+        Workflow(self.browser, solver, self.settings, self.stop, self.logs.append)._solve_chapter_quiz()
+        self.assertTrue(self.browser.quiz_completed())
+        self.assertEqual(solver.solve.call_count, 2)
+        first, second = solver.solve.call_args_list
+        self.assertEqual(first.args[0], retry)
+        self.assertEqual(second.args[0], retry)
+        self.assertIn('"previous_choices": ["B"]', second.kwargs["retry_feedback"])
+        self.assertTrue(self.browser.page.locator('input[name=q1][value=A]').is_checked())
+        self.assertTrue(self.browser.page.locator('input[name=q2][value=A]').is_checked())
+        metrics = self.browser.page.evaluate("JSON.parse(localStorage.getItem('redo-metrics'))")
+        self.assertEqual(metrics, {"submitClicks": 2, "confirmClicks": 2,
+                                   "failPromptShows": 1, "retryClicks": 1})
+
+    def test_question_type_uses_explicit_label_not_a_stem_word(self):
+        self.launch("type-labels.html")
+        kinds = [(question.id, question.kind) for question in self.browser.get_questions()]
+        self.assertEqual(kinds, [
+            ("choice-mentioning-judge", "single"),
+            ("multiple-mentioning-judge", "multiple"),
+            ("explicit-boolean", "boolean"),
+            ("untagged-judge-mention", "single"),
+        ])
 
 
 if __name__ == "__main__":

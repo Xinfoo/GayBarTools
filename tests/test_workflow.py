@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 from gaybar_tools.config import AppSettings
+from gaybar_tools.browser import QuizNotPassed
 from gaybar_tools.models import Answer, Option, Question
 from gaybar_tools.paths import AppPaths
 from gaybar_tools.worker import DemoSolver
@@ -25,6 +26,10 @@ class SettingsTests(unittest.TestCase):
             settings.remember_key = False
             settings.save(path)
             self.assertNotIn("test-secret", path.read_text())
+
+    def test_default_request_timeout_is_ten_times_the_legacy_value(self):
+        self.assertEqual(AppSettings().request_timeout, 450.0)
+        AppSettings(request_timeout=450.0).validate()
 
     def test_bad_settings_fail_before_browser_launch(self):
         for values in ({"base_url": 3}, {"request_timeout": float("nan")},
@@ -89,6 +94,8 @@ class WorkflowTests(unittest.TestCase):
         self.browser.chapter_kind.return_value = "video"
         self.browser.open_quiz.return_value = True
         self.browser.quiz_completed.return_value = False
+        self.browser.quiz_retry_required.return_value = False
+        self.browser.dismiss_quiz_retry_prompt.return_value = False
         self.browser.get_questions.return_value = [Question("q", "题目", "single", (Option("A", "甲"), Option("B", "乙")))]
         self.browser.submit_quiz.return_value = True
         self.browser.next_chapter.return_value = False
@@ -251,6 +258,49 @@ class WorkflowTests(unittest.TestCase):
         self.browser.apply_answers.assert_not_called()
         self.browser.submit_quiz.assert_not_called()
         self.browser.next_chapter.assert_called_once()
+
+    def test_failed_chapter_quiz_retries_only_questions_marked_wrong(self):
+        wrong = Question("q2", "错题", "single", (Option("A", "甲"), Option("B", "乙")))
+        self.browser.get_questions.return_value = [
+            Question("q1", "对题", "single", (Option("A", "甲"), Option("B", "乙"))),
+            wrong,
+        ]
+        self.browser.quiz_retry_questions.return_value = [wrong]
+        self.browser.submit_quiz.side_effect = [QuizNotPassed("未达到及格线"), True]
+        self.solver.solve.side_effect = [
+            [Answer("q1", ("A",)), Answer("q2", ("A",))],
+            [Answer("q2", ("B",))],
+        ]
+        self.workflow()._solve_chapter_quiz()
+        self.assertEqual(self.browser.submit_quiz.call_count, 2)
+        self.assertEqual(self.browser.quiz_retry_questions.call_count, 1)
+        self.browser.dismiss_quiz_retry_prompt.assert_not_called()
+        self.assertEqual(self.browser.apply_answers.call_count, 2)
+        first, second = self.browser.apply_answers.call_args_list
+        self.assertEqual(first.args[0][1], Answer("q2", ("A",)))
+        self.assertFalse(first.kwargs["subset"])
+        self.assertEqual(second.args[0], [Answer("q2", ("B",))])
+        self.assertTrue(second.kwargs["subset"])
+        retry_call = self.solver.solve.call_args_list[1]
+        self.assertEqual(retry_call.args[0], [wrong])
+        self.assertIn("未达到及格线", retry_call.kwargs["retry_feedback"])
+        self.assertIn('"previous_choices": ["A"]', retry_call.kwargs["retry_feedback"])
+
+    def test_redo_feedback_matches_questions_after_ids_change(self):
+        previous = [Question("f7-q2", "同一道题", "single", (Option("A", "甲"),))]
+        retry = [Question("f0-q1", "同一道题", "single", (Option("A", "甲"),))]
+        feedback = Workflow._quiz_retry_feedback(
+            previous, [Answer("f7-q2", ("B",))], retry)
+        self.assertIn('"previous_choices": ["B"]', feedback)
+
+    def test_redo_limit_stops_without_navigating(self):
+        self.browser.quiz_retry_questions.return_value = [
+            Question("q", "题目", "single", (Option("A", "甲"), Option("B", "乙")))]
+        self.browser.submit_quiz.side_effect = QuizNotPassed("未达到及格线")
+        with self.assertRaisesRegex(WorkflowError, "未达到及格线"):
+            self.workflow()._solve_chapter_quiz()
+        self.assertEqual(self.browser.submit_quiz.call_count, Workflow.MAX_QUIZ_REDOS + 1)
+        self.browser.next_chapter.assert_not_called()
 
 
 if __name__ == "__main__":

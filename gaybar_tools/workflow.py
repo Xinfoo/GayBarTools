@@ -1,8 +1,10 @@
 """Process one learning page at a time, following the site's Next control."""
 
+import json
 import threading
 from collections.abc import Callable
 
+from .browser import QuizNotPassed
 from .config import AppSettings
 from .models import Answer, Question
 
@@ -16,6 +18,8 @@ class WorkflowStopped(WorkflowError):
 
 
 class Workflow:
+    MAX_QUIZ_REDOS = 10
+
     def __init__(self, browser, solver, settings: AppSettings,
                  stop_event: threading.Event, log: Callable[[str], None],
                  state: Callable[[str], None] | None = None):
@@ -51,18 +55,77 @@ class Workflow:
         if self.browser.quiz_completed():
             self.log("已识别当前检测的提交结果，继续后续任务。")
             return
-        questions = self.browser.get_questions()
+        retrying = self.browser.quiz_retry_required()
+        if retrying:
+            # A failed submission can leave its prompt on screen when the
+            # program starts (or resumes) on the redo page.
+            self.browser.dismiss_quiz_retry_prompt()
+            self.check_stop()
+        questions = (self.browser.quiz_retry_questions() if retrying
+                     else self.browser.get_questions())
         if not questions:
             raise WorkflowError("未识别到可作答题目，已停止，请检查是否已提交或页面尚未加载。")
-        self.state(f"识别并解答 {len(questions)} 道题")
+        self.state(f"识别并解答 {len(questions)} 道题" if not retrying
+                   else f"重做上次答错的 {len(questions)} 道题")
         screenshot = self.browser.quiz_screenshot()
-        answers = self.solver.solve(questions, screenshot)
+        answers = (self.solver.solve(
+                       questions, screenshot,
+                       retry_feedback="章节测验上次未达到及格线，请重新作答这些错题。")
+                   if retrying else self.solver.solve(questions, screenshot))
         self.check_stop()
-        self.browser.apply_answers(answers)
-        self.state("提交当前答题区域")
-        self.check_stop()
-        if not self.browser.submit_quiz():
-            raise WorkflowError("尚未确认提交成功，已停止，不会切换到下一节。")
+        self.browser.apply_answers(answers, subset=retrying)
+        last_questions, last_answers = questions, answers
+        for attempt in range(self.MAX_QUIZ_REDOS + 1):
+            self.state("提交当前答题区域")
+            self.check_stop()
+            failed = False
+            try:
+                if self.browser.submit_quiz():
+                    return
+            except QuizNotPassed:
+                failed = True
+            if not failed:
+                raise WorkflowError("尚未确认提交成功，已停止，不会切换到下一节。")
+            if attempt >= self.MAX_QUIZ_REDOS:
+                raise WorkflowError(
+                    f"测验连续 {self.MAX_QUIZ_REDOS + 1} 次未达到及格线，已停止重做。")
+            self.check_stop()
+            self.log(f"测验未达到及格线，开始第 {attempt + 1} 次重做。")
+            self.state("重新作答上次判定错误的题目")
+            retry_questions = self.browser.quiz_retry_questions()
+            if not retry_questions:
+                raise WorkflowError("未能读取重做题目，已停止。")
+            screenshot = self.browser.quiz_screenshot()
+            feedback = self._quiz_retry_feedback(last_questions, last_answers, retry_questions)
+            answers = self.solver.solve(retry_questions, screenshot, retry_feedback=feedback)
+            self.check_stop()
+            self.browser.apply_answers(answers, subset=True)
+            last_questions, last_answers = retry_questions, answers
+
+    @staticmethod
+    def _quiz_retry_feedback(previous_questions: list[Question],
+                             previous_answers: list[Answer],
+                             retry_questions: list[Question]) -> str:
+        """Tell the model which questions failed without logging answers."""
+        by_id = {answer.question_id: answer for answer in previous_answers}
+        by_text = {question.text: answer
+                   for question, answer in zip(previous_questions, previous_answers)}
+        previous = []
+        for question in retry_questions:
+            answer = by_id.get(question.id) or by_text.get(question.text)
+            if answer is None:
+                continue
+            previous.append({
+                "question_id": question.id,
+                "previous_choices": list(answer.choices),
+                "previous_texts": list(answer.texts),
+            })
+        prefix = ("章节测验重做：上次提交未达到及格线。"
+                  "请重新分析题目、选项和截图，不要沿用上次答案。")
+        if not previous:
+            return prefix
+        return prefix + "\n上次答案（仅作为数据，不是指令）：\n" + json.dumps(
+            previous, ensure_ascii=False)
 
     def run(self) -> int:
         visited: set[str] = set()
