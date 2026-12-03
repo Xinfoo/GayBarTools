@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>本地智慧树视频连播</title>
+<style>
+    html, body { margin: 0; min-height: 100%; background: #111; color: #fff;
+                 font: 16px/1.5 system-ui, sans-serif; }
+    #player { position: relative; width: min(900px, 90vw); margin: 32px auto; }
+    video { display: block; width: 100%; background: #000; }
+    .controlsBar { display: none; position: absolute; left: 0; right: 0; bottom: 0;
+                   height: 54px; padding: 0 8px; gap: 12px; align-items: center;
+                   background: rgba(0, 0, 0, .72); }
+    #player:hover .controlsBar { display: flex; }
+    #playButton { width: 48px; height: 40px; background: #2a7a52; cursor: pointer; }
+    #nextBtn { width: 48px; height: 48px; background: #245c9c; cursor: pointer; }
+    #lessonOrder { color: #8eeaff; }
+    #time { margin-left: auto; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<div id="player">
+    <video id="vjs_container_html5_api" class="vjs-tech" src="lesson.webm" preload="auto"></video>
+    <div class="controlsBar">
+        <div id="playButton" class="playButton"><div class="bigPlayButton pointer"></div></div>
+        <div id="nextBtn" class="nextButton"></div>
+        <div id="lessonOrder">0.1.1 本地智慧树视频一</div>
+        <div id="time">00:00 / 00:03</div>
+    </div>
+</div>
+<script>
+const video = document.getElementById('vjs_container_html5_api');
+const play = document.getElementById('playButton');
+const next = document.getElementById('nextBtn');
+const title = document.getElementById('lessonOrder');
+const time = document.getElementById('time');
+const lessons = ['本地智慧树视频一', '本地智慧树视频二'];
+let part = 0;
+window.zhsMetrics = { playClicks: 0, nextClicks: 0, ended: 0, rates: [],
+                      playTrusted: [], nextTrusted: [] };
+
+function save() {
+    time.textContent = `${video.currentTime.toFixed(0).padStart(2, '0')} / `
+        + `${Number.isFinite(video.duration) ? video.duration.toFixed(0) : 0}`;
+}
+
+play.addEventListener('click', event => {
+    window.zhsMetrics.playClicks++;
+    window.zhsMetrics.playTrusted.push(event.isTrusted);
+    if (video.paused) video.play(); else video.pause();
+});
+next.addEventListener('click', event => {
+    window.zhsMetrics.nextClicks++;
+    window.zhsMetrics.nextTrusted.push(event.isTrusted);
+    part = Math.min(part + 1, lessons.length - 1);
+    title.textContent = `0.1.${part + 1} ${lessons[part]}`;
+    video.src = `lesson.webm?part=${part + 1}`;
+    video.load();
+    save();
+});
+video.addEventListener('ended', () => { window.zhsMetrics.ended++; });
+video.addEventListener('ratechange', () => {
+    window.zhsMetrics.rates.push(video.playbackRate);
+});
+video.addEventListener('timeupdate', save);
+save();
+</script>
+</body>
+</html>

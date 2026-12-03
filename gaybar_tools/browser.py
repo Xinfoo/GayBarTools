@@ -391,6 +391,9 @@ class BrowserSession:
     # grow, but the interval is independent of poll_interval.
     DOCUMENT_BOTTOM_SETTLE = 1.5
     DOCUMENT_BOTTOM_WAIT = 0.5
+    ZHS_PLAY_CONTROL = ("#playButton, .playButton, .bigPlayButton, "
+                        ".vjs-big-play-button, .vjs-play-control")
+    ZHS_NEXT_CONTROL = "#nextBtn, .nextButton"
 
     def __init__(self, settings: AppSettings, paths: AppPaths,
                  log: Callable[[str], None], stop_event: threading.Event) -> None:
@@ -1006,6 +1009,14 @@ class BrowserSession:
                 continue
         return identified and content
 
+    @staticmethod
+    def _is_zhihuishu_page(page: Any) -> bool:
+        try:
+            host = (urlparse(page.url).hostname or "").lower()
+        except Exception:
+            return False
+        return host == "zhihuishu.com" or host.endswith(".zhihuishu.com")
+
     def _open_pages(self) -> list[Any]:
         if self._context is None:
             return []
@@ -1050,6 +1061,12 @@ class BrowserSession:
             return False
         try:
             pages = self._open_pages()
+            latest = pages[-1] if pages else None
+            if latest is not None and self._is_zhihuishu_page(latest):
+                self._select_page(latest)
+                if self._zhs_video() is not None:
+                    self._chapter_page_selected = True
+                    return True
             candidates = [page for page in pages if self._is_chapter_page(page)]
             if not candidates:
                 return False
@@ -1075,6 +1092,12 @@ class BrowserSession:
             # tab matches the automatic URL heuristics. Otherwise a valid
             # new reader/player could accidentally start the older course.
             self._select_page(pages[-1])
+            if self._is_zhihuishu_page(self._page):
+                self._guard()
+                if self._zhs_wait_video() is not None:
+                    self._chapter_page_selected = True
+                    return "zhihuishu"
+                raise BrowserError("智慧树页面未找到视频播放器，请进入课程视频播放页面后再开始。")
             self._guard()
             kind = self.chapter_kind()
             if kind != "unknown":
@@ -2762,11 +2785,28 @@ class BrowserSession:
                     video = videos.nth(index)
                     if not self._visible(video) or video.evaluate("v => v.paused || v.ended"):
                         continue
+                    try:
+                        box = video.bounding_box()
+                        if box:
+                            self._page.mouse.move(box["x"] + box["width"] / 2,
+                                                  box["y"] + box["height"] - 12)
+                        self._page.wait_for_timeout(150)
+                    except Exception:
+                        pass
                     control = self._player_control(
-                        video, ".vjs-play-control, button[aria-label*=Pause], button[aria-label*=暂停]")
+                        video, ".vjs-play-control, button[aria-label*=Pause], "
+                               "button[aria-label*=暂停], #playButton, .playButton")
                     target = control if control is not None else video
-                    target.scroll_into_view_if_needed(timeout=1000)
-                    target.click(timeout=1000)
+                    try:
+                        target.scroll_into_view_if_needed(timeout=1000)
+                        target.click(timeout=1000)
+                    except Exception:
+                        pass
+                    # A custom control bar can disappear between the hover and
+                    # the click. Pausing the media itself is the reliable final
+                    # fallback and does not change progress.
+                    if not video.evaluate("v => v.paused || v.ended"):
+                        video.evaluate("v => v.pause()")
         except Exception:
             self.log("停止后未能确认播放器暂停，请手动检查浏览器。")
 
@@ -2845,6 +2885,241 @@ class BrowserSession:
                         self.log(f"视频进度 {int(position)} / {int(state['duration'])} 秒。")
                         self._last_video_log = time.monotonic()
                     self._wait(max(0.25, float(self.settings.poll_interval)))
+
+    # ---- Zhihuishu online-video adapter -------------------------------
+    # The page is a single-page player: the custom bottom bar exposes
+    # #playButton and #nextBtn, and the same <video> element changes source
+    # when the next lesson is selected. Playback itself stays natural; this
+    # adapter never seeks, changes speed, or writes completion flags.
+
+    def _zhs_video(self) -> Any | None:
+        best = None
+        best_area = 0.0
+        for frame in self._frames():
+            try:
+                if not self._frame_visible_memo(frame):
+                    continue
+                videos = frame.locator("video")
+                for index in range(min(videos.count(), 8)):
+                    video = videos.nth(index)
+                    if not self._visible(video):
+                        continue
+                    state = self._zhs_state(video)
+                    if not state["src"] and not state["duration"]:
+                        continue
+                    box = video.bounding_box()
+                    area = (box["width"] * box["height"]) if box else 0.0
+                    if best is None or area > best_area:
+                        best, best_area = video, area
+            except StopRequested:
+                raise
+            except Exception:
+                continue
+        return best
+
+    def _zhs_wait_video(self, timeout: float = 10.0) -> Any | None:
+        """The Zhihuishu SPA mounts its player a few seconds after load."""
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            self._check_stop()
+            video = self._zhs_video()
+            if video is not None:
+                return video
+            if time.monotonic() >= deadline:
+                return None
+            self._wait(0.3)
+
+    @staticmethod
+    def _zhs_state(video: Any) -> dict[str, Any]:
+        return video.evaluate("""v => ({
+            src: v.currentSrc || v.src || '',
+            time: Number.isFinite(v.currentTime) ? v.currentTime : 0,
+            duration: Number.isFinite(v.duration) ? v.duration : 0,
+            paused: !!v.paused,
+            ended: !!v.ended,
+            rate: Number(v.playbackRate) || 1,
+            ready: Number(v.readyState) || 0,
+            error: v.error ? (v.error.message || '播放器错误') : null
+        })""")
+
+    def _zhs_title(self) -> str:
+        try:
+            title = self._first_visible("#lessonOrder")
+            if title is not None:
+                return _clean(title.inner_text(timeout=800)) or _clean(
+                    title.get_attribute("title") or "")
+        except StopRequested:
+            raise
+        except Exception:
+            pass
+        return ""
+
+    def _zhs_identity(self, video: Any) -> tuple[str, float, str]:
+        state = self._zhs_state(video)
+        return (state["src"], round(float(state["duration"]), 1), self._zhs_title())
+
+    def _zhs_show_controls(self, video: Any) -> None:
+        box = video.bounding_box()
+        if not box:
+            raise BrowserError("智慧树播放器不可见，无法操作播放控件。")
+        self._move_mouse(box["x"] + box["width"] * random.uniform(0.35, 0.65),
+                         box["y"] + box["height"] - 12)
+        self._wait(0.35)
+
+    def _zhs_control(self, video: Any, selector: str) -> Any | None:
+        return self._first_visible(selector, root=self._video_frame(video))
+
+    def _zhs_play(self, video: Any) -> None:
+        state = self._zhs_state(video)
+        if state["error"]:
+            raise BrowserError(f"智慧树播放器错误：{state['error']}")
+        if not state["paused"]:
+            self.log("智慧树视频已在播放。")
+            return
+        if state["ended"] or (state["duration"] > 0
+                              and state["time"] >= state["duration"] - 0.8):
+            self.log("当前智慧树视频已到结尾，不再重新播放。")
+            return
+        self._zhs_show_controls(video)
+        control = self._zhs_control(video, self.ZHS_PLAY_CONTROL)
+        if control is None:
+            raise BrowserError("未找到智慧树视频的播放按钮。")
+        self._click(control)
+        deadline = time.monotonic() + self.VIDEO_START_TIMEOUT
+        while time.monotonic() < deadline:
+            self._check_stop()
+            current = self._zhs_state(video)
+            if current["error"]:
+                raise BrowserError(f"智慧树播放器错误：{current['error']}")
+            if current["ended"]:
+                return
+            if not current["paused"]:
+                self.log("已点击智慧树播放按钮，视频开始播放。")
+                return
+            self._wait(max(0.25, min(float(self.settings.poll_interval), 1.0)))
+        raise BrowserError("点击智慧树播放按钮后视频仍未开始，请检查播放器或页面提示。")
+
+    def _zhs_wait_end(self, video: Any) -> None:
+        deadline = time.monotonic() + float(self.settings.video_timeout)
+        last_position, progressed_at = -1.0, time.monotonic()
+        paused_since, play_requested_at = 0.0, 0.0
+        with self._video_pointer_scope(video):
+            while True:
+                self._check_stop()
+                self._guard()
+                if time.monotonic() > deadline:
+                    raise BrowserError("智慧树视频等待超时，请检查播放器或网络。")
+                state = self._zhs_state(video)
+                if state["error"]:
+                    raise BrowserError(f"智慧树播放器错误：{state['error']}")
+                if abs(float(state["rate"]) - 1) > 0.01:
+                    raise BrowserError("检测到智慧树视频播放速度不是 1 倍，请手动恢复后再开始。")
+                if state["ended"] or (state["duration"] > 0
+                                      and state["time"] >= state["duration"] - 0.4
+                                      and state["paused"]):
+                    self.log("智慧树视频已自然播放结束。")
+                    return
+                position = float(state["time"])
+                if position > last_position + 0.15:
+                    progressed_at, last_position = time.monotonic(), position
+                if state["paused"]:
+                    if play_requested_at:
+                        if time.monotonic() - play_requested_at < self.VIDEO_START_TIMEOUT:
+                            self._wait(self.VIDEO_QUIZ_POLL_INTERVAL)
+                            continue
+                        raise BrowserError("智慧树视频暂停后未能恢复播放，请检查页面提示。")
+                    if not paused_since:
+                        paused_since = time.monotonic()
+                    if time.monotonic() - paused_since < self.PAUSED_QUIZ_GRACE:
+                        self._wait(self.VIDEO_QUIZ_POLL_INTERVAL)
+                        continue
+                    self._zhs_show_controls(video)
+                    control = self._zhs_control(video, self.ZHS_PLAY_CONTROL)
+                    if control is None:
+                        raise BrowserError("智慧树视频暂停，但未找到可用的播放按钮。")
+                    self._click(control)
+                    play_requested_at, paused_since = time.monotonic(), 0.0
+                    self._wait(0.4)
+                elif time.monotonic() - progressed_at > 120:
+                    raise BrowserError("智慧树视频超过 120 秒没有进展，请检查缓冲或网络。")
+                else:
+                    paused_since, play_requested_at = 0.0, 0.0
+                if time.monotonic() - self._last_video_log > 30:
+                    self.log(f"智慧树视频进度 {int(position)} / {int(state['duration'])} 秒。")
+                    self._last_video_log = time.monotonic()
+                self._wait(max(0.25, float(self.settings.poll_interval)))
+
+    def _zhs_next(self, video: Any) -> bool:
+        self._zhs_show_controls(video)
+        control = self._zhs_control(video, self.ZHS_NEXT_CONTROL)
+        if control is None:
+            self.log("未找到智慧树的下一个视频按钮。")
+            return False
+        classes = control.get_attribute("class") or ""
+        if (control.get_attribute("aria-disabled") == "true"
+                or control.get_attribute("disabled") is not None
+                or re.search(r"(?:^|\s)(?:disabled|disable)(?:\s|$)", classes)):
+            self.log("智慧树的下一个视频按钮当前不可用。")
+            return False
+        previous = self._zhs_identity(video)
+        self._click(control)
+        deadline = time.monotonic() + self.NEXT_PAGE_TIMEOUT
+        while time.monotonic() < deadline:
+            self._check_stop()
+            try:
+                current = self._zhs_video()
+                if current is not None:
+                    state = self._zhs_state(current)
+                    changed = (state["src"] != previous[0]
+                               or (state["duration"] > 0
+                                   and abs(state["duration"] - previous[1]) > 0.5))
+                    if changed and state["src"] and state["duration"] > 0:
+                        self._wait(0.5)
+                        title = self._zhs_title()
+                        self.log("已进入下一个智慧树视频"
+                                 + (f"：{title}" if title else "") + "。")
+                        return True
+            except StopRequested:
+                raise
+            except Exception:
+                pass
+            self._wait(0.4)
+        self.log("点击下一个视频后未检测到视频切换，可能已到本节末尾。")
+        return False
+
+    def watch_zhihuishu(self, max_videos: int,
+                        on_video: Callable[[int, str], None] | None = None) -> int:
+        """Play the current Zhihuishu video, advance, and repeat naturally."""
+        self._guard()
+        completed = 0
+        self.log("开始处理智慧树视频连播。")
+        try:
+            while completed < max_videos:
+                self._check_stop()
+                video = self._zhs_video() if completed else self._zhs_wait_video()
+                if video is None:
+                    if completed:
+                        self.log("未找到后续智慧树视频，连播结束。")
+                        return completed
+                    raise BrowserError("未找到智慧树视频播放器，请先进入课程视频播放页面。")
+                title = self._zhs_title()
+                if on_video is not None:
+                    on_video(completed + 1, title)
+                self.log(f"开始处理智慧树视频 {completed + 1}"
+                         + (f"：{title}" if title else "") + "。")
+                self._zhs_play(video)
+                self._zhs_wait_end(video)
+                completed += 1
+                self.log(f"智慧树视频 {completed} 已播放结束。")
+                if completed >= max_videos:
+                    break
+                if not self._zhs_next(video):
+                    self.log("没有下一个智慧树视频，连播结束。")
+                    return completed
+            return completed
+        except Exception:
+            self._pause_video_on_stop()
+            raise
 
     def _document_targets(self) -> list[Any]:
         # A reader's outer attachment/wrapper often never scrolls. Discover the
