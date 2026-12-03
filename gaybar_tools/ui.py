@@ -133,7 +133,8 @@ class Application(QWidget):
         actions.addWidget(self.save_button)
         actions.addWidget(self.test_button)
         layout.addLayout(actions)
-        self.state = QLabel("本地演示 · 无需账号或 API" if self.demo_url else "打开浏览器，登录后进入任意课程章节")
+        self.state = QLabel("本地演示 · 无需账号或 API" if self.demo_url
+                            else "打开浏览器，选择学习平台后登录并进入任意课程章节")
         self.state.setStyleSheet("color: #8eeaff;")
         self.state.setWordWrap(True)
         self.state.setTextFormat(Qt.TextFormat.PlainText)

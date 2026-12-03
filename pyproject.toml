@@ -17,4 +17,5 @@ gaybar-tools = "gaybar_tools.__main__:main"
 include = ["gaybar_tools*"]
 
 [tool.setuptools.package-data]
-gaybar_tools = ["demo/*.html", "demo/*.webm", "demo/*.css", "demo/*.js", "assets/*.png"]
+gaybar_tools = ["launcher.html", "demo/*.html", "demo/*.webm", "demo/*.css",
+                "demo/*.js", "assets/*.png"]
