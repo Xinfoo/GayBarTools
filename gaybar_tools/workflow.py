@@ -172,6 +172,7 @@ class Workflow:
             self.settings.max_chapters,
             lambda index, title: self.state(
                 f"智慧树视频 {index}" + (f"：{title}" if title else "")),
+            on_quiz=self._solve_video_quiz,
         )
         self.check_stop()
         if completed >= self.settings.max_chapters:

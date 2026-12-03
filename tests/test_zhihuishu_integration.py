@@ -5,8 +5,10 @@ import functools
 import threading
 import unittest
 from http.server import ThreadingHTTPServer
+from unittest.mock import Mock
 
 import test_browser_integration as integration
+from gaybar_tools.models import Answer
 
 
 @unittest.skipUnless(importlib.util.find_spec("playwright"), "Playwright 未安装")
@@ -54,6 +56,37 @@ class ZhihuishuVideoIntegrationTests(unittest.TestCase):
         self.assertEqual(self.browser.watch_zhihuishu(1), 1)
         self.assertEqual(video.evaluate("v => v.playbackRate"), 2)
         self.assertEqual(self.browser.page.evaluate("window.zhsMetrics.playClicks"), 1)
+
+    def test_in_video_quiz_is_answered_closed_and_playback_resumes(self):
+        self.launch("zhihuishu_quiz.html")
+        solver = Mock()
+        solver.solve.return_value = [Answer("zhs-q1", ("B",))]
+        self.assertEqual(self.browser.watch_zhihuishu(1, on_quiz=solver.solve), 1)
+        solver.solve.assert_called_once()
+        questions, screenshot = solver.solve.call_args.args
+        self.assertEqual(len(questions), 1)
+        self.assertEqual(questions[0].kind, "boolean")
+        self.assertEqual([option.label for option in questions[0].options], ["A", "B"])
+        self.assertTrue(screenshot.startswith(b"\x89PNG"))
+        metrics = self.browser.page.evaluate("window.zhsMetrics")
+        self.assertEqual(metrics["quizShows"], 1)
+        self.assertEqual(metrics["selected"], ["B"])
+        self.assertTrue(metrics["correct"])
+        self.assertEqual(metrics["closed"], 1)
+        self.assertEqual(metrics["ended"], 1)
+        self.assertEqual(metrics["playClicks"], 2)
+        self.assertFalse(self.browser.page.locator("#playTopic-dialog").is_visible())
+
+    def test_rejected_quiz_answer_uses_the_shown_correct_option(self):
+        self.launch("zhihuishu_quiz.html")
+        solver = Mock()
+        solver.solve.return_value = [Answer("zhs-q1", ("A",))]
+        self.assertEqual(self.browser.watch_zhihuishu(1, on_quiz=solver.solve), 1)
+        metrics = self.browser.page.evaluate("window.zhsMetrics")
+        self.assertEqual(metrics["selected"], ["A", "B"])
+        self.assertTrue(metrics["correct"])
+        self.assertEqual(metrics["closed"], 1)
+        self.assertEqual(metrics["ended"], 1)
 
 
 if __name__ == "__main__":
