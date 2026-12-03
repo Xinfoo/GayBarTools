@@ -18,7 +18,7 @@ class DemoSolver:
     def __init__(self, browser, demo_url: str):
         self.browser, self.origin = browser, urlsplit(demo_url).netloc
 
-    def solve(self, questions, screenshot=None):
+    def solve(self, questions, screenshot=None, *, retry_feedback=None):
         current = urlsplit(self.browser.current_url)
         if current.hostname != "127.0.0.1" or current.netloc != self.origin:
             raise ValueError("演示答案仅适用于本次启动的本地演示页面。")
@@ -163,4 +163,3 @@ class Worker(threading.Thread):
                     self.browser.close()
                 except Exception:
                     self.log("独立浏览器关闭时出现异常，请检查其窗口是否已退出。")
-
