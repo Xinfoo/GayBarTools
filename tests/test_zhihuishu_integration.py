@@ -47,6 +47,14 @@ class ZhihuishuVideoIntegrationTests(unittest.TestCase):
         self.assertTrue(video.evaluate("v => v.ended"))
         self.assertEqual(video.evaluate("v => v.playbackRate"), 1)
 
+    def test_non_default_playback_rate_does_not_stop_playback(self):
+        self.launch("zhihuishu.html")
+        video = self.browser.page.locator("video")
+        video.evaluate("v => { v.defaultPlaybackRate = 2; v.playbackRate = 2; }")
+        self.assertEqual(self.browser.watch_zhihuishu(1), 1)
+        self.assertEqual(video.evaluate("v => v.playbackRate"), 2)
+        self.assertEqual(self.browser.page.evaluate("window.zhsMetrics.playClicks"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

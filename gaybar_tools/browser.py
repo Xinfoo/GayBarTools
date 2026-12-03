@@ -2839,8 +2839,6 @@ class BrowserSession:
                         raise BrowserError("视频播放器已发生变化，请确认当前章节。") from exc
                     if state["error"]:
                         raise BrowserError(f"播放器错误：{state['error']}")
-                    if abs(float(state["rate"]) - 1) > 0.01:
-                        raise BrowserError("检测到视频播放速度不是 1 倍，请手动恢复后再开始。")
                     if state["paused"] or state["ended"]:
                         prompt = self._find_video_quiz(video)
                         if prompt is not None:
@@ -3012,8 +3010,6 @@ class BrowserSession:
                 state = self._zhs_state(video)
                 if state["error"]:
                     raise BrowserError(f"智慧树播放器错误：{state['error']}")
-                if abs(float(state["rate"]) - 1) > 0.01:
-                    raise BrowserError("检测到智慧树视频播放速度不是 1 倍，请手动恢复后再开始。")
                 if state["ended"] or (state["duration"] > 0
                                       and state["time"] >= state["duration"] - 0.4
                                       and state["paused"]):

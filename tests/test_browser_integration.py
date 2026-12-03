@@ -202,6 +202,14 @@ class BrowserIntegrationTests(unittest.TestCase):
             self.assertEqual(navigation["nextClicks"], 2)
             self.assertTrue(navigation["nextTrusted"])
 
+    def test_non_default_video_rate_is_not_restricted(self):
+        self.launch("video.html?chapterId=local-rate&courseId=local")
+        video = self.browser.page.locator("video").first
+        video.evaluate("v => { v.defaultPlaybackRate = 2; v.playbackRate = 2; }")
+        self.browser.watch_video()
+        self.assertTrue(video.evaluate("v => v.ended"))
+        self.assertEqual(video.evaluate("v => v.playbackRate"), 2)
+
     def test_workflow_completes_both_chapters(self):
         from gaybar_tools.worker import DemoSolver
         from gaybar_tools.workflow import Workflow
