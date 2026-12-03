@@ -7,6 +7,7 @@ from datetime import datetime
 from urllib.parse import urlsplit
 
 from .config import AppSettings
+from .launcher import launcher_url
 from .models import Answer
 from .paths import AppPaths
 from .workflow import Workflow, WorkflowStopped
@@ -114,8 +115,9 @@ class Worker(threading.Thread):
                             self.browser.close()
                         browser_paths = replace(self.paths, profile=self.paths.runtime / "demo-browser-profile") if self.demo_url else self.paths
                         self.browser = BrowserSession(settings, browser_paths, self.log, self.stop_event)
-                        self.browser.launch(self.demo_url or "https://i.chaoxing.com/")
-                        self.emit("state", "请登录并进入任意课程章节" if not self.demo_url else "本地演示已就绪")
+                        self.browser.launch(self.demo_url or launcher_url())
+                        self.emit("state", "请选择学习平台，登录后进入任意课程章节"
+                                  if not self.demo_url else "本地演示已就绪")
                         self.log("浏览器已打开，使用项目内独立会话。")
                     elif name == "test":
                         self.emit("state", "正在测试 API")

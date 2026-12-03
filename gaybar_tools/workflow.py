@@ -136,6 +136,8 @@ class Workflow:
             # the chapter already selected by next_chapter, rather than switch
             # to an unrelated tab opened while the task was running.
             kind = self.browser.chapter_kind() if visited else self.browser.prepare_start()
+            if kind == "zhihuishu":
+                return self._run_zhihuishu()
             if kind not in {"video", "document", "quiz", "mixed"}:
                 raise WorkflowError("当前页面未识别到视频、文档或学习检测，请进入课程章节后重试；可查看诊断截图。")
             key = self.browser.chapter_key()
@@ -161,4 +163,22 @@ class Workflow:
                 return completed
         self.state("已达到学习页面上限")
         self.log(f"已处理 {completed} 个学习页面，达到配置上限。")
+        return completed
+
+    def _run_zhihuishu(self) -> int:
+        self.check_stop()
+        self.log("检测到智慧树视频页面，开始播放并自动进入下一个视频。")
+        completed = self.browser.watch_zhihuishu(
+            self.settings.max_chapters,
+            lambda index, title: self.state(
+                f"智慧树视频 {index}" + (f"：{title}" if title else "")),
+            on_quiz=self._solve_video_quiz,
+        )
+        self.check_stop()
+        if completed >= self.settings.max_chapters:
+            self.state("已达到学习页面上限")
+            self.log(f"智慧树已处理 {completed} 个视频，达到配置上限。")
+        else:
+            self.state("智慧树视频播放结束")
+            self.log(f"智慧树视频处理结束，共完成 {completed} 个视频。")
         return completed

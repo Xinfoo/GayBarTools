@@ -259,6 +259,17 @@ class WorkflowTests(unittest.TestCase):
         self.browser.submit_quiz.assert_not_called()
         self.browser.next_chapter.assert_called_once()
 
+    def test_zhihuishu_uses_video_loop_without_chaoxing_navigation(self):
+        self.browser.prepare_start.return_value = "zhihuishu"
+        self.browser.watch_zhihuishu.return_value = 3
+        self.assertEqual(self.workflow().run(), 3)
+        self.browser.watch_zhihuishu.assert_called_once()
+        self.assertEqual(self.browser.watch_zhihuishu.call_args.args[0], self.settings.max_chapters)
+        self.browser.process_content.assert_not_called()
+        self.browser.next_chapter.assert_not_called()
+        self.browser.get_questions.assert_not_called()
+        self.solver.solve.assert_not_called()
+
     def test_failed_chapter_quiz_retries_only_questions_marked_wrong(self):
         wrong = Question("q2", "错题", "single", (Option("A", "甲"), Option("B", "乙")))
         self.browser.get_questions.return_value = [
