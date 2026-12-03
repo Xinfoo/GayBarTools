@@ -169,6 +169,33 @@ save();
 </script></body></html>"""
 
 
+TYPE_LABELS = f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">{STYLE}</head>
+<body><main>
+<section class="TiMu" data-question-id="choice-mentioning-judge">
+<h3 class="Zy_TItle">1【单选题】阿希线段判断实验中，每组真正知情的人数是多少？</h3>
+<ul class="Zy_ulTop"><li><label><input type="radio" name="q1" value="A">A 1人</label></li>
+<li><label><input type="radio" name="q1" value="B">B 2人</label></li>
+<li><label><input type="radio" name="q1" value="C">C 6人</label></li>
+<li><label><input type="radio" name="q1" value="D">D 7人</label></li></ul></section>
+<section class="TiMu" data-question-id="multiple-mentioning-judge">
+<h3 class="Zy_TItle">2【多选题】关于阿希线段判断实验，正确的有？</h3>
+<ul class="Zy_ulTop"><li><label><input type="checkbox" name="q2" value="A">A 甲</label></li>
+<li><label><input type="checkbox" name="q2" value="B">B 乙</label></li>
+<li><label><input type="checkbox" name="q2" value="C">C 丙</label></li>
+<li><label><input type="checkbox" name="q2" value="D">D 丁</label></li></ul></section>
+<section class="TiMu" data-question-id="explicit-boolean">
+<h3 class="Zy_TItle">3【判断题】从众只会在真实群体压力下发生。</h3>
+<ul class="Zy_ulTop"><li><label><input type="radio" name="q3" value="A">A 对</label></li>
+<li><label><input type="radio" name="q3" value="B">B 错</label></li></ul></section>
+<section class="TiMu" data-question-id="untagged-judge-mention">
+<h3 class="Zy_TItle">4 关于线段判断实验，下列说法正确的是？</h3>
+<ul class="Zy_ulTop"><li><label><input type="radio" name="q4" value="A">A 甲</label></li>
+<li><label><input type="radio" name="q4" value="B">B 乙</label></li>
+<li><label><input type="radio" name="q4" value="C">C 丙</label></li>
+<li><label><input type="radio" name="q4" value="D">D 丁</label></li></ul></section>
+</main></body></html>"""
+
+
 class GradedFixtureHandler(integration.QuietHandler):
     def do_GET(self):
         parsed = urlsplit(self.path)
@@ -176,7 +203,8 @@ class GradedFixtureHandler(integration.QuietHandler):
             page = quiz_page(parse_qs(parsed.query).get("mode", ["score"])[0])
         else:
             page = {"/scoped.html": SCOPED, "/scoped-review.html": SCOPED_REVIEW,
-                    "/mixed.html": MIXED, "/redo.html": REDO}.get(parsed.path)
+                    "/mixed.html": MIXED, "/redo.html": REDO,
+                    "/type-labels.html": TYPE_LABELS}.get(parsed.path)
         if page is None:
             return super().do_GET()
         data = page.encode()
@@ -307,6 +335,16 @@ class GradedResultsIntegrationTests(unittest.TestCase):
         metrics = self.browser.page.evaluate("JSON.parse(localStorage.getItem('redo-metrics'))")
         self.assertEqual(metrics, {"submitClicks": 2, "confirmClicks": 2,
                                    "failPromptShows": 1, "retryClicks": 1})
+
+    def test_question_type_uses_explicit_label_not_a_stem_word(self):
+        self.launch("type-labels.html")
+        kinds = [(question.id, question.kind) for question in self.browser.get_questions()]
+        self.assertEqual(kinds, [
+            ("choice-mentioning-judge", "single"),
+            ("multiple-mentioning-judge", "multiple"),
+            ("explicit-boolean", "boolean"),
+            ("untagged-judge-mention", "single"),
+        ])
 
 
 if __name__ == "__main__":

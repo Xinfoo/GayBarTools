@@ -3467,8 +3467,17 @@ class BrowserSession:
                     if _RESULT.search(text):
                         continue
                     raise BrowserError("题目没有可可靠识别的选项控件，请人工查看诊断截图。")
-                kind = "multiple" if "多选" in stem else "boolean" if "判断" in stem else "single"
-                if block.locator("input[type=checkbox], [role=checkbox]").count():
+                # Only an explicit type tag decides single/multiple/judgement.
+                # A stem that merely mentions "判断" (for example the name of
+                # a judgement experiment) must not turn a choice question into
+                # a boolean question with four options.
+                tag = (re.search(r"[\[【]\s*(单选|多选|判断)题\s*[\]】]", stem)
+                       or re.search(r"^(?:\d+[.、．:：)）]?\s*)?(单选|多选|判断)题(?:\s|[:：])", stem))
+                kind = {"单选": "single", "多选": "multiple", "判断": "boolean"}[
+                    tag.group(1)] if tag else "single"
+                has_checkbox = bool(
+                    block.locator("input[type=checkbox], [role=checkbox]").count())
+                if has_checkbox:
                     kind = "multiple"
                 options: list[Option] = []
                 controls: dict[str, Any] = {}
@@ -3487,8 +3496,15 @@ class BrowserSession:
                         raise BrowserError("题目中出现重复的选项标识，无法安全作答。")
                     options.append(Option(label=label, text=option_text))
                     controls[label] = control
-                if len(options) == 2 and {option.text for option in options} <= {"对", "错", "正确", "错误", "是", "否", "√", "×"}:
+                if (tag is None and kind != "multiple" and len(options) == 2
+                        and {option.text for option in options} <= {
+                            "对", "错", "正确", "错误", "是", "否", "√", "×"}):
                     kind = "boolean"
+                elif kind == "boolean" and len(options) != 2:
+                    # An untagged stem can still mention 判断 without this
+                    # being a two-option question. Never hand the model an
+                    # impossible boolean shape.
+                    kind = "multiple" if has_checkbox else "single"
                 question_id = (block.get_attribute("data-question-id") or block.get_attribute("data-id")
                                or block.get_attribute("id") or f"f{frame_number}-q{index + 1}")
                 if question_id in self._questions:
