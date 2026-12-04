@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>本地智慧树多选题</title>
+<style>
+    html, body { margin: 0; min-height: 100%; background: #111; color: #fff;
+                 font: 16px/1.5 system-ui, sans-serif; }
+    #player { position: relative; width: min(900px, 90vw); margin: 32px auto; }
+    video { display: block; width: 100%; background: #000; }
+    .controlsBar { display: none; position: absolute; left: 0; right: 0; bottom: 0;
+                   height: 54px; padding: 0 8px; gap: 12px; align-items: center;
+                   background: rgba(0, 0, 0, .72); }
+    #player:hover .controlsBar { display: flex; }
+    #playButton { width: 48px; height: 40px; background: #2a7a52; cursor: pointer; }
+    #nextBtn { width: 48px; height: 48px; background: #245c9c; cursor: pointer; }
+    .el-dialog__wrapper { position: fixed; inset: 0; z-index: 2001; display: none;
+                          background: rgba(0, 0, 0, .5); }
+    .el-dialog { width: 630px; margin: 15vh auto 0; padding: 24px;
+                 background: #fff; color: #222; border-radius: 8px; }
+    .topic-list { list-style: none; padding: 0; }
+    .topic-item { display: flex; gap: 10px; padding: 10px; cursor: pointer; }
+    .topic-option-item.active, .item-topic.active { color: #2468f2; font-weight: 700; }
+    .right { color: #20a15a; font-weight: 700; }
+    .wrong { color: #d33; font-weight: 700; }
+    .answer { color: #20a15a; }
+    .dialog-footer { text-align: center; }
+    .btn { display: inline-block; padding: 8px 28px; border: 1px solid #ccc;
+           border-radius: 18px; cursor: pointer; }
+</style>
+</head>
+<body>
+<div id="player">
+    <video id="vjs_container_html5_api" class="vjs-tech" src="lesson.webm" preload="auto"></video>
+    <div class="controlsBar">
+        <div id="playButton" class="playButton"><div class="bigPlayButton pointer"></div></div>
+        <div id="nextBtn" class="nextButton"></div>
+        <div id="lessonOrder">0.2.2 本地智慧树多选题</div>
+    </div>
+</div>
+<div id="playTopic-dialog" class="el-dialog__wrapper dialog-test">
+    <div role="dialog" aria-modal="true" aria-label="弹题测验" class="el-dialog">
+        <div class="el-dialog__header"><h4>AI助教小智给你出题啦！学习过程中有问题，随时点我</h4></div>
+        <div class="el-dialog__body"><div class="topic">
+            <p class="topic-title">
+                <span class="right" style="display:none">正确</span>
+                <span class="wrong" style="display:none">错误</span>
+                <span class="title-tit">【多选题】</span>
+                <span>本地多选题：下列哪些选项属于正确内容？</span>
+            </p>
+            <ul class="topic-list">
+                <li class="topic-item" data-value="A"><span class="topic-option-item">A.</span>
+                    <div class="item-topic">选项甲</div></li>
+                <li class="topic-item" data-value="B"><span class="topic-option-item">B.</span>
+                    <div class="item-topic">选项乙</div></li>
+                <li class="topic-item" data-value="C"><span class="topic-option-item">C.</span>
+                    <div class="item-topic">选项丙</div></li>
+                <li class="topic-item" data-value="D"><span class="topic-option-item">D.</span>
+                    <div class="item-topic">选项丁</div></li>
+            </ul>
+            <p class="answer" style="display:none">正确答案：<span>A、C</span></p>
+        </div></div>
+        <div class="el-dialog__footer"><span class="dialog-footer">
+            <div class="btn">关闭</div></span></div>
+    </div>
+</div>
+<script>
+const video = document.getElementById('vjs_container_html5_api');
+const play = document.getElementById('playButton');
+const dialog = document.getElementById('playTopic-dialog');
+const close = dialog.querySelector('.dialog-footer .btn');
+const right = dialog.querySelector('.right');
+const wrong = dialog.querySelector('.wrong');
+const answer = dialog.querySelector('.answer');
+const items = [...dialog.querySelectorAll('.topic-item')];
+const selected = new Set();
+let shown = false;
+window.zhsMetrics = { playClicks: 0, quizShows: 0, selected: [], closed: 0,
+                      ended: 0, correct: null };
+
+play.addEventListener('click', () => {
+    window.zhsMetrics.playClicks++;
+    if (video.paused) video.play(); else video.pause();
+});
+video.addEventListener('timeupdate', () => {
+    if (!shown && video.currentTime >= 1) {
+        shown = true;
+        window.zhsMetrics.quizShows++;
+        video.pause();
+        dialog.style.display = 'block';
+    }
+});
+for (const item of items) {
+    item.addEventListener('click', () => {
+        const label = item.dataset.value;
+        if (selected.has(label)) selected.delete(label); else selected.add(label);
+        window.zhsMetrics.selected.push(label);
+        item.querySelector('.topic-option-item').classList.toggle('active', selected.has(label));
+        item.querySelector('.item-topic').classList.toggle('active', selected.has(label));
+        if (selected.size >= 2) {
+            const correct = selected.size === 2 && selected.has('A') && selected.has('C');
+            right.style.display = correct ? 'inline' : 'none';
+            wrong.style.display = correct ? 'none' : 'inline';
+            answer.style.display = 'block';
+            window.zhsMetrics.correct = correct;
+        }
+    });
+}
+close.addEventListener('click', () => {
+    window.zhsMetrics.closed++;
+    dialog.style.display = 'none';
+});
+video.addEventListener('ended', () => { window.zhsMetrics.ended++; });
+</script>
+</body>
+</html>

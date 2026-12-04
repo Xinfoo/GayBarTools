@@ -88,6 +88,35 @@ class ZhihuishuVideoIntegrationTests(unittest.TestCase):
         self.assertEqual(metrics["closed"], 1)
         self.assertEqual(metrics["ended"], 1)
 
+    def test_multiple_choice_accepts_multiple_model_answers(self):
+        self.launch("zhihuishu_multi_quiz.html")
+        solver = Mock()
+        solver.solve.return_value = [Answer("zhs-q1", ("A", "C"))]
+        self.assertEqual(self.browser.watch_zhihuishu(1, on_quiz=solver.solve), 1)
+        questions, _screenshot = solver.solve.call_args.args
+        self.assertEqual(questions[0].kind, "multiple")
+        self.assertEqual([option.label for option in questions[0].options], ["A", "B", "C", "D"])
+        metrics = self.browser.page.evaluate("window.zhsMetrics")
+        self.assertEqual(metrics["selected"], ["A", "C"])
+        self.assertTrue(metrics["correct"])
+        self.assertEqual(metrics["closed"], 1)
+        self.assertEqual(metrics["ended"], 1)
+
+    def test_multiple_choice_wrong_set_uses_the_shown_answer_key(self):
+        self.launch("zhihuishu_multi_quiz.html")
+        solver = Mock()
+        solver.solve.return_value = [Answer("zhs-q1", ("A", "B"))]
+        self.assertEqual(self.browser.watch_zhihuishu(1, on_quiz=solver.solve), 1)
+        metrics = self.browser.page.evaluate("window.zhsMetrics")
+        self.assertTrue(metrics["correct"])
+        self.assertEqual(metrics["closed"], 1)
+        self.assertEqual(metrics["ended"], 1)
+        labels = set(self.browser.page.evaluate(
+            "[...document.querySelectorAll('.topic-item')]"
+            ".filter(e => e.querySelector('.item-topic').classList.contains('active'))"
+            ".map(e => e.dataset.value)"))
+        self.assertEqual(labels, {"A", "C"})
+
 
 if __name__ == "__main__":
     unittest.main()

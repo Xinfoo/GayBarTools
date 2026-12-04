@@ -3111,11 +3111,23 @@ class BrowserSession:
                 controls[label] = item
             if len(options) < 2:
                 continue
+            type_text = ""
+            try:
+                type_node = topic.locator(".title-tit")
+                if type_node.count():
+                    type_text = _clean(type_node.nth(0).inner_text(timeout=600))
+            except Exception:
+                type_text = ""
             classes = topic.get_attribute("class") or ""
             has_checkbox = "checkbox" in classes or bool(
                 topic.locator("input[type=checkbox], [role=checkbox]").count())
-            kind = "multiple" if has_checkbox else "single"
-            if (not has_checkbox and len(options) == 2
+            tag = (re.search(r"[\[【]\s*(单选|多选|判断)题\s*[\]】]", type_text)
+                   or re.search(r"[\[【]\s*(单选|多选|判断)题\s*[\]】]", stem))
+            kind = ({"单选": "single", "多选": "multiple", "判断": "boolean"}[tag.group(1)]
+                    if tag else ("multiple" if has_checkbox else "single"))
+            if has_checkbox:
+                kind = "multiple"
+            if (tag is None and not has_checkbox and len(options) == 2
                     and {option.text for option in options} <= {
                         "对", "错", "正确", "错误", "是", "否", "√", "×"}):
                 kind = "boolean"
@@ -3151,6 +3163,26 @@ class BrowserSession:
                 return status
             self._wait(0.2)
         return None
+
+    def _zhs_quiz_submit_if_present(self, dialog: Any) -> bool:
+        """Click an explicit submit/confirm control when this skin has one."""
+        deadline = time.monotonic() + 0.8
+        while True:
+            for pattern in (_SUBMIT, re.compile(r"^(?:确定|确认|提交答案|完成)$")):
+                control = self._text_control(pattern, root=dialog)
+                if control is None:
+                    continue
+                classes = control.get_attribute("class") or ""
+                if (control.get_attribute("aria-disabled") == "true"
+                        or control.get_attribute("disabled") is not None
+                        or re.search(r"(?:^|\s)(?:disabled|disable)(?:\s|$)", classes)):
+                    continue
+                self.log("智慧树弹题存在提交按钮，正在提交选择的答案。")
+                self._click(control)
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            self._wait(0.15)
 
     def _zhs_close_quiz(self, dialog: Any) -> None:
         close = self._text_control(re.compile(r"^关\s*闭$"), root=dialog)
@@ -3188,6 +3220,7 @@ class BrowserSession:
                 raise BrowserError("智慧树弹题已答错，但未读取到正确答案。")
             self.log("智慧树弹题已答错，按页面显示的正确答案改选。")
             self.apply_answers([Answer(questions[0].id, labels)], subset=True)
+            self._zhs_quiz_submit_if_present(dialog)
             if self._zhs_quiz_wait_result(dialog) is not True:
                 raise BrowserError("智慧树弹题改选后仍未显示“正确”，已停止。")
             self._zhs_close_quiz(dialog)
@@ -3200,6 +3233,7 @@ class BrowserSession:
         answers = on_quiz(questions, screenshot)
         self._check_stop()
         self.apply_answers(answers)
+        self._zhs_quiz_submit_if_present(dialog)
         result = self._zhs_quiz_wait_result(dialog)
         if result is True:
             self.log("智慧树弹题回答正确。")
@@ -3212,6 +3246,7 @@ class BrowserSession:
                 raise BrowserError("智慧树弹题回答错误，且未读取到正确答案。")
             self.log("智慧树弹题回答错误，按页面显示的正确答案改选。")
             self.apply_answers([Answer(questions[0].id, labels)], subset=True)
+            self._zhs_quiz_submit_if_present(dialog)
             if self._zhs_quiz_wait_result(dialog) is not True:
                 raise BrowserError("智慧树弹题改选后仍未显示“正确”，已停止。")
             self.log("智慧树弹题已改选正确。")
